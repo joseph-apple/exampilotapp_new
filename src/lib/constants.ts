@@ -1,28 +1,5 @@
 export const SUBJECTS = {
-  CORE: [
-    "English Language",
-    "English Literature",
-    "Mathematics",
-    "Combined Science",
-    "Biology",
-    "Chemistry",
-    "Physics"
+  ALL: [
+    'English Language', 'English Literature', 'Mathematics', 'Biology', 'Chemistry', 'Physics', 'Combined Science', 'Astronomy', 'History', 'Geography', 'Religious Studies', 'Ancient History', 'Classical Civilisation', 'Citizenship Studies', 'Sociology', 'Psychology', 'Business Studies', 'Economics', 'Computer Science', 'Design and Technology', 'Electronics', 'Engineering', 'Food Preparation and Nutrition', 'Art, Craft and Design', 'Fine Art', 'Graphic Communication', 'Textile Design', 'Three-Dimensional Design', 'Photography', 'Dance', 'Drama', 'Film Studies', 'Media Studies', 'Music', 'Physical Education (PE)', 'Statistics', 'French', 'German', 'Spanish', 'Italian', 'Mandarin', 'Urdu', 'Polish', 'Arabic', 'Bengali', 'Gujarati', 'Japanese', 'Panjabi', 'Persian', 'Portuguese', 'Russian', 'Turkish', 'Latin', 'Classical Greek', 'British Sign Language (BSL)',
   ],
-  HUMANITIES: [
-    "History", "Geography", "Religious Studies", "Citizenship Studies",
-    "Sociology", "Psychology", "Business Studies", "Economics", "Law"
-  ],
-  ARTS: [
-    "Art & Design", "Drama", "Dance", "Music", "Media Studies", "Film Studies"
-  ],
-  TECH: [
-    "Computer Science", "Design & Technology", "Food Preparation & Nutrition",
-    "Electronics", "Engineering", "Astronomy", "Environmental Science",
-    "Geology", "Physical Education", "Statistics"
-  ],
-  LANGUAGES: [
-    "French", "German", "Spanish", "Italian", "Mandarin", "Arabic",
-    "Bengali", "Gujarati", "Japanese", "Panjabi", "Persian", "Polish",
-    "Portuguese", "Russian", "Turkish", "Urdu", "Latin", "Classical Greek"
-  ]
 };

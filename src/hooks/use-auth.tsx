@@ -1,5 +1,6 @@
 import React, { createContext, useContext, ReactNode, useEffect } from 'react';
 import { useLocalStorage } from './use-local-storage';
+import { supabase, isSupabaseConfigured } from '@/lib/supabase';
 
 export type User = {
   id: string;
@@ -8,14 +9,13 @@ export type User = {
   yearGroup: string;
   subjects: string[];
   avatar?: string;
-  /** ISO timestamp of when yearGroup was last set — used to prevent same-year advancement */
   yearGroupSetAt: string;
 };
 
 interface AuthContextType {
   user: User | null;
   login: (user: User) => void;
-  logout: () => void;
+  logout: () => Promise<void> | void;
   updateUser: (updates: Partial<User>) => void;
 }
 
@@ -49,6 +49,58 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useLocalStorage<User | null>('exampilot_user', null);
 
   useEffect(() => {
+    if (!supabase) return;
+
+    const syncProfile = async (sessionUserId: string) => {
+      const { data: profile } = await supabase.from('profiles').select('*').eq('id', sessionUserId).maybeSingle();
+      const current = user;
+      if (!current || current.id !== sessionUserId) return;
+
+      const nextUser: User = {
+        id: current.id,
+        email: current.email,
+        displayName: profile?.display_name ?? current.displayName,
+        yearGroup: profile?.year_group ?? current.yearGroup,
+        subjects: Array.isArray(profile?.subjects) ? profile.subjects : current.subjects,
+        avatar: profile?.avatar_url ?? current.avatar,
+        yearGroupSetAt: profile?.year_group_set_at ?? current.yearGroupSetAt,
+      };
+      setUser(nextUser);
+    };
+
+    supabase.auth.getSession().then(({ data: { session } }) => {
+      if (session?.user) void syncProfile(session.user.id);
+    });
+
+    const { data: { subscription } } = supabase.auth.onAuthStateChange((_event, session) => {
+      if (!session?.user) {
+        setUser(null);
+        return;
+      }
+
+      void (async () => {
+        const { data: profile } = await supabase.from('profiles').select('*').eq('id', session.user.id).maybeSingle();
+        const nextUser: User = {
+          id: session.user.id,
+          email: session.user.email ?? '',
+          displayName: profile?.display_name ?? session.user.user_metadata?.display_name ?? '',
+          yearGroup: profile?.year_group ?? session.user.user_metadata?.year_group ?? '',
+          subjects: Array.isArray(profile?.subjects)
+            ? profile.subjects
+            : Array.isArray(session.user.user_metadata?.subjects)
+              ? session.user.user_metadata.subjects
+              : [],
+          avatar: profile?.avatar_url ?? session.user.user_metadata?.avatar_url,
+          yearGroupSetAt: profile?.year_group_set_at ?? session.user.user_metadata?.year_group_set_at ?? new Date().toISOString(),
+        };
+        setUser(nextUser);
+      })();
+    });
+
+    return () => subscription.unsubscribe();
+  }, [user?.id, setUser]);
+
+  useEffect(() => {
     if (!user) return;
     const nextYear = getAdvancedYearGroup(user);
     if (!nextYear) return;
@@ -69,10 +121,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       // Non-critical
     }
     window.localStorage.setItem(advancedKey, user.id);
-  }, [user?.id, user?.yearGroup]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [user?.id, user?.yearGroup]);
 
   const login = (newUser: User) => setUser(newUser);
-  const logout = () => setUser(null);
+  const logout = async () => {
+    if (isSupabaseConfigured && supabase) await supabase.auth.signOut();
+    setUser(null);
+  };
   const updateUser = (updates: Partial<User>) => {
     if (user) setUser({ ...user, ...updates });
   };

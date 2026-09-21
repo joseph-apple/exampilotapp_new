@@ -1,93 +1,70 @@
-import React, { createContext, useContext, ReactNode, useEffect } from 'react';
+import React, { createContext, useContext, ReactNode, useEffect, useCallback } from 'react';
 import { useLocalStorage } from './use-local-storage';
+import { supabase, isSupabaseConfigured } from '@/lib/supabase';
 
-export type User = {
-  id: string;
-  email: string;
-  displayName: string;
-  yearGroup: string;
-  subjects: string[];
-  avatar?: string;
-  /** ISO timestamp of when yearGroup was last set — used to prevent same-year advancement */
-  yearGroupSetAt: string;
-};
-
-interface AuthContextType {
-  user: User | null;
-  login: (user: User) => void;
-  logout: () => void;
-  updateUser: (updates: Partial<User>) => void;
-}
-
-const YEAR_PROGRESSION: Record<string, string> = {
-  'Year 10': 'Year 11',
-  'Year 11': 'Year 12',
-  'Year 12': 'Year 13',
-  'Year 13': 'Year 13',
-};
-
-function getAdvancedYearGroup(user: User): string | null {
-  const now = new Date();
-  const calendarYear = now.getFullYear();
-  const rolloverDate = new Date(calendarYear, 6, 20);
-  if (now < rolloverDate) return null;
-  const setAt = user.yearGroupSetAt ? new Date(user.yearGroupSetAt) : new Date(0);
-  if (setAt >= rolloverDate) return null;
-  const advancedKey = `exampilot_year_advanced_${calendarYear}`;
-  if (window.localStorage.getItem(advancedKey) === user.id) return null;
-  const nextYear = YEAR_PROGRESSION[user.yearGroup];
-  if (!nextYear || nextYear === user.yearGroup) {
-    window.localStorage.setItem(advancedKey, user.id);
-    return null;
-  }
-  return nextYear;
-}
-
+export type User = { id: string; email: string; displayName: string; yearGroup: string; subjects: string[]; avatar?: string; yearGroupSetAt: string };
+interface AuthContextType { user: User | null; login: (user: User) => void; logout: () => Promise<void>; updateUser: (updates: Partial<User>) => Promise<void>; }
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
+
+function profileToUser(profile: Record<string, any>, fallback: Partial<User> = {}): User {
+  return {
+    id: profile.id ?? fallback.id ?? '',
+    email: profile.email ?? fallback.email ?? '',
+    displayName: profile.display_name ?? fallback.displayName ?? '',
+    yearGroup: profile.year_group ?? fallback.yearGroup ?? '',
+    subjects: Array.isArray(profile.subjects) ? profile.subjects : fallback.subjects ?? [],
+    avatar: profile.avatar_url ?? fallback.avatar,
+    yearGroupSetAt: profile.year_group_set_at ?? fallback.yearGroupSetAt ?? new Date().toISOString(),
+  };
+}
 
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useLocalStorage<User | null>('exampilot_user', null);
 
+  const loadSessionUser = useCallback(async () => {
+    if (!supabase) return;
+    const { data: { user: authUser } } = await supabase.auth.getUser();
+    if (!authUser) { setUser(null); return; }
+    const { data: profile } = await supabase.from('profiles').select('*').eq('id', authUser.id).maybeSingle();
+    setUser(profileToUser(profile ?? {}, { id: authUser.id, email: authUser.email ?? '', displayName: authUser.user_metadata?.display_name, yearGroup: authUser.user_metadata?.year_group, subjects: authUser.user_metadata?.subjects }));
+  }, [setUser]);
+
   useEffect(() => {
-    if (!user) return;
-    const nextYear = getAdvancedYearGroup(user);
-    if (!nextYear) return;
-    const calendarYear = new Date().getFullYear();
-    const advancedKey = `exampilot_year_advanced_${calendarYear}`;
-    const now = new Date().toISOString();
-    const updatedUser: User = { ...user, yearGroup: nextYear, yearGroupSetAt: now };
-    setUser(updatedUser);
-    try {
-      const allUsers: Array<User & { password: string }> = JSON.parse(
-        window.localStorage.getItem('exampilot_all_users') || '[]',
-      );
-      const updated = allUsers.map(u =>
-        u.id === user.id ? { ...u, yearGroup: nextYear, yearGroupSetAt: now } : u,
-      );
-      window.localStorage.setItem('exampilot_all_users', JSON.stringify(updated));
-    } catch {
-      // Non-critical
-    }
-    window.localStorage.setItem(advancedKey, user.id);
-  }, [user?.id, user?.yearGroup]); // eslint-disable-line react-hooks/exhaustive-deps
+    if (!supabase) return;
+    void loadSessionUser();
+    const { data: { subscription } } = supabase.auth.onAuthStateChange((event, session) => {
+      if (event === 'SIGNED_OUT' || !session) { setUser(null); return; }
+      void loadSessionUser();
+    });
+    return () => subscription.unsubscribe();
+  }, [loadSessionUser, setUser]);
 
   const login = (newUser: User) => setUser(newUser);
-  const logout = () => setUser(null);
-  const updateUser = (updates: Partial<User>) => {
-    if (user) setUser({ ...user, ...updates });
+  const logout = async () => {
+    if (supabase) await supabase.auth.signOut();
+    setUser(null);
+  };
+  const updateUser = async (updates: Partial<User>) => {
+    if (!user) return;
+    const next = { ...user, ...updates };
+    setUser(next);
+    if (isSupabaseConfigured && supabase) {
+      const { error } = await supabase.from('profiles').update({
+        display_name: next.displayName,
+        year_group: next.yearGroup,
+        subjects: next.subjects,
+        avatar_url: next.avatar ?? null,
+        year_group_set_at: next.yearGroupSetAt,
+      }).eq('id', next.id);
+      if (error) console.error('Unable to save profile:', error.message);
+    }
   };
 
-  return (
-    <AuthContext.Provider value={{ user, login, logout, updateUser }}>
-      {children}
-    </AuthContext.Provider>
-  );
+  return <AuthContext.Provider value={{ user, login, logout, updateUser }}>{children}</AuthContext.Provider>;
 }
 
 export function useAuth() {
   const context = useContext(AuthContext);
-  if (context === undefined) {
-    throw new Error('useAuth must be used within an AuthProvider');
-  }
+  if (!context) throw new Error('useAuth must be used within an AuthProvider');
   return context;
 }

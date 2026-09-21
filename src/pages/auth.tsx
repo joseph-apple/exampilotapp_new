@@ -1,588 +1,312 @@
-import { useAuth } from '@/hooks/use-auth';
-import { useLocation } from 'wouter';
+import { useState, useRef, useEffect } from 'react';
+import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
-import { useState, useEffect, useRef } from 'react';
-import { useToast } from '@/hooks/use-toast';
-import { Eye, EyeOff, AlertCircle, CheckCircle2, ChevronLeft, Mail } from 'lucide-react';
-import { SUBJECTS } from '@/lib/constants';
-import { useSendVerificationCode, useVerifyCode } from '@/lib/api';
+import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from '@/components/ui/dialog';
+import { useAuth } from '@/hooks/use-auth';
+import { useLocation } from 'wouter';
+import { Eye, EyeOff, CheckCircle2, Camera } from 'lucide-react';
+import { supabase, isSupabaseConfigured } from '@/lib/supabase';
 
-// Logo served from public/assets/
-const logoPath = '/assets/logo.png';
-
-const YEAR_GROUPS = ['Year 10', 'Year 11', 'Year 12', 'Year 13'];
-const ALL_SUBJECTS = Object.values(SUBJECTS).flat();
-
-type Mode =
-  | 'signin'
-  | 'reg-info' | 'reg-year' | 'reg-subjects'
-  | 'forgot-email' | 'forgot-otp' | 'forgot-newpw';
-
-export default function Auth() {
-  const { login, user } = useAuth();
+export default function Settings() {
+  const { user, updateUser, logout } = useAuth();
   const [, setLocation] = useLocation();
-  const { toast } = useToast();
 
-  const sendCodeMutation = useSendVerificationCode();
-  const verifyCodeMutation = useVerifyCode();
+  if (!user) return null;
 
-  // ── Sign-in ──────────────────────────────────────────────────────────
-  const [mode, setMode] = useState<Mode>('signin');
-  const [email, setEmail] = useState('');
-  const [password, setPassword] = useState('');
-  const [showPassword, setShowPassword] = useState(false);
-  const [error, setError] = useState('');
-  const [isLoading, setIsLoading] = useState(false);
+  return <SettingsInner user={user} updateUser={updateUser} logout={logout} setLocation={setLocation} />;
+}
 
-  // ── Registration ─────────────────────────────────────────────────────
-  const [regName, setRegName] = useState('');
-  const [regEmail, setRegEmail] = useState('');
-  const [regPassword, setRegPassword] = useState('');
-  const [regConfirm, setRegConfirm] = useState('');
-  const [showRegPw, setShowRegPw] = useState(false);
-  const [regError, setRegError] = useState('');
-  const [regYear, setRegYear] = useState('');
-  const [regSubjects, setRegSubjects] = useState<string[]>([]);
-  const [subjectSearch, setSubjectSearch] = useState('');
-
-  // ── Forgot password ──────────────────────────────────────────────────
-  const [forgotEmail, setForgotEmail] = useState('');
-  const [forgotError, setForgotError] = useState('');
-  const [forgotDevCode, setForgotDevCode] = useState('');
-  const [forgotToken, setForgotToken] = useState('');
-  const [forgotCode, setForgotCode] = useState(['', '', '', '', '', '']);
-  const codeRefs = useRef<Array<HTMLInputElement | null>>([]);
-  const [forgotNewPw, setForgotNewPw] = useState('');
-  const [forgotConfirm, setForgotConfirm] = useState('');
+function SettingsInner({
+  user,
+  updateUser,
+  logout,
+  setLocation,
+}: {
+  user: NonNullable<ReturnType<typeof useAuth>['user']>;
+  updateUser: ReturnType<typeof useAuth>['updateUser'];
+  logout: ReturnType<typeof useAuth>['logout'];
+  setLocation: (to: string) => void;
+}) {
+  const [showChangePw, setShowChangePw] = useState(false);
+  const [changePwCurrent, setChangePwCurrent] = useState('');
+  const [changePwNew, setChangePwNew] = useState('');
+  const [changePwConfirm, setChangePwConfirm] = useState('');
+  const [changePwError, setChangePwError] = useState('');
+  const [changePwOk, setChangePwOk] = useState(false);
+  const [showCurPw, setShowCurPw] = useState(false);
   const [showNewPw, setShowNewPw] = useState(false);
 
+  const [cropSrc, setCropSrc] = useState<string | null>(null);
+  const [cropZoom, setCropZoom] = useState(1);
+  const [cropRotate, setCropRotate] = useState(0);
+  const cropCanvasRef = useRef<HTMLCanvasElement>(null);
+  const avatarInputRef = useRef<HTMLInputElement>(null);
+
   useEffect(() => {
-    if (user) setLocation('/dashboard');
-  }, [user, setLocation]);
-
-  // ── Sign in handler ──────────────────────────────────────────────────
-  const handleSignIn = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setError('');
-    setIsLoading(true);
-    try {
-      const storedUsers: Array<{
-        id: string; email: string; displayName: string; yearGroup: string;
-        yearGroupSetAt?: string; subjects: string[]; avatar?: string; password: string;
-      }> = JSON.parse(window.localStorage.getItem('exampilot_all_users') || '[]');
-      const found = storedUsers.find(
-        u => u.email.toLowerCase() === email.toLowerCase().trim() && u.password === password,
-      );
-      if (found) {
-        const { password: _pw, ...safe } = found;
-        login({ yearGroupSetAt: new Date().toISOString(), ...safe });
-        setLocation('/dashboard');
-      } else {
-        const emailExists = storedUsers.some(
-          u => u.email.toLowerCase() === email.toLowerCase().trim(),
-        );
-        setError(
-          emailExists
-            ? 'Incorrect password. Please try again.'
-            : 'No account found with that email address.',
-        );
-      }
-    } catch {
-      toast({ title: 'Something went wrong', description: 'Please try again.', variant: 'destructive' });
-    } finally {
-      setIsLoading(false);
-    }
-  };
-
-  // ── Registration handlers ────────────────────────────────────────────
-  const handleContinueInfo = () => {
-    setRegError('');
-    if (!regName.trim()) { setRegError('Please enter your name.'); return; }
-    if (!regEmail.trim() || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(regEmail)) {
-      setRegError('Please enter a valid email address.'); return;
-    }
-    if (regPassword.length < 6) { setRegError('Password must be at least 6 characters.'); return; }
-    if (regPassword !== regConfirm) { setRegError('Passwords do not match.'); return; }
-    const existing = JSON.parse(window.localStorage.getItem('exampilot_all_users') || '[]');
-    if (existing.some((u: { email: string }) => u.email.toLowerCase() === regEmail.toLowerCase())) {
-      setRegError('An account with that email already exists. Sign in instead.'); return;
-    }
-    setMode('reg-year');
-  };
-
-  const handleFinish = () => {
-    if (regSubjects.length === 0) { setRegError('Please select at least one subject.'); return; }
-    const newUser = {
-      id: Date.now().toString(),
-      email: regEmail,
-      displayName: regName.trim(),
-      yearGroup: regYear,
-      subjects: regSubjects,
-      yearGroupSetAt: new Date().toISOString(),
+    if (!cropSrc || !cropCanvasRef.current) return;
+    const canvas = cropCanvasRef.current;
+    const SIZE = 280;
+    canvas.width = SIZE;
+    canvas.height = SIZE;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    const img = new Image();
+    img.onload = () => {
+      ctx.clearRect(0, 0, SIZE, SIZE);
+      ctx.save();
+      ctx.beginPath();
+      ctx.arc(SIZE / 2, SIZE / 2, SIZE / 2, 0, Math.PI * 2);
+      ctx.clip();
+      ctx.translate(SIZE / 2, SIZE / 2);
+      ctx.rotate((cropRotate * Math.PI) / 180);
+      ctx.scale(cropZoom, cropZoom);
+      const scale = Math.max(SIZE / img.width, SIZE / img.height);
+      const w = img.width * scale;
+      const h = img.height * scale;
+      ctx.drawImage(img, -w / 2, -h / 2, w, h);
+      ctx.restore();
     };
-    const allUsers = JSON.parse(window.localStorage.getItem('exampilot_all_users') || '[]');
-    window.localStorage.setItem(
-      'exampilot_all_users',
-      JSON.stringify([...allUsers, { ...newUser, password: regPassword }]),
-    );
-    window.localStorage.setItem('exampilot_onboarding_done', 'true');
-    login(newUser);
-    setLocation('/dashboard');
+    img.src = cropSrc;
+  }, [cropSrc, cropZoom, cropRotate]);
+
+  const handleAvatarFile = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = ev => {
+      setCropSrc(ev.target?.result as string);
+      setCropZoom(1);
+      setCropRotate(0);
+    };
+    reader.readAsDataURL(file);
+    e.target.value = '';
   };
 
-  const toggleSubject = (s: string) =>
-    setRegSubjects(prev => prev.includes(s) ? prev.filter(x => x !== s) : [...prev, s]);
+  const handleSaveCrop = () => {
+    if (!cropCanvasRef.current) return;
+    const dataUrl = cropCanvasRef.current.toDataURL('image/jpeg', 0.88);
+    updateUser({ avatar: dataUrl });
+    setCropSrc(null);
+  };
 
-  const filteredSubjects = subjectSearch
-    ? ALL_SUBJECTS.filter(s => s.toLowerCase().includes(subjectSearch.toLowerCase()))
-    : ALL_SUBJECTS;
+  const handleChangePassword = async () => {
+    setChangePwError('');
+    setChangePwOk(false);
 
-  // ── Forgot password handlers ─────────────────────────────────────────
-  const handleSendResetCode = async () => {
-    setForgotError('');
-    if (!forgotEmail.trim() || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(forgotEmail)) {
-      setForgotError('Please enter a valid email address.'); return;
+    if (!changePwCurrent && !isSupabaseConfigured) {
+      if (!changePwCurrent || !changePwNew || !changePwConfirm) {
+        setChangePwError('All fields are required.');
+        return;
+      }
     }
-    const allUsers = JSON.parse(window.localStorage.getItem('exampilot_all_users') || '[]');
-    const exists = allUsers.some(
-      (u: { email: string }) => u.email.toLowerCase() === forgotEmail.toLowerCase().trim(),
-    );
-    if (!exists) {
-      setForgotError('No account found with that email address.'); return;
+
+    if (changePwNew.length < 6) {
+      setChangePwError('New password must be at least 6 characters.');
+      return;
     }
-    try {
-      const res = await sendCodeMutation.mutateAsync({ data: { email: forgotEmail.trim() } });
-      if (res.token) setForgotToken(res.token);
-      const devCode = res.devCode;
-      if (devCode) setForgotDevCode(devCode);
-      setForgotCode(['', '', '', '', '', '']);
-      setMode('forgot-otp');
-      setTimeout(() => codeRefs.current[0]?.focus(), 100);
-    } catch {
-      setForgotError('Failed to send reset code. Please try again.');
+
+    if (changePwNew !== changePwConfirm) {
+      setChangePwError('New passwords do not match.');
+      return;
     }
-  };
 
-  const handleCodeInput = (index: number, value: string) => {
-    const digit = value.replace(/\D/g, '').slice(-1);
-    const next = [...forgotCode];
-    next[index] = digit;
-    setForgotCode(next);
-    if (digit && index < 5) codeRefs.current[index + 1]?.focus();
-  };
-
-  const handleCodeKeyDown = (index: number, e: React.KeyboardEvent<HTMLInputElement>) => {
-    if (e.key === 'Backspace' && !forgotCode[index] && index > 0) {
-      codeRefs.current[index - 1]?.focus();
+    if (isSupabaseConfigured && supabase) {
+      const { error } = await supabase.auth.updateUser({ password: changePwNew });
+      if (error) {
+        setChangePwError(error.message);
+        return;
+      }
+      setChangePwOk(true);
+      setChangePwCurrent('');
+      setChangePwNew('');
+      setChangePwConfirm('');
+      setTimeout(() => {
+        setShowChangePw(false);
+        setChangePwOk(false);
+      }, 1500);
+      return;
     }
-  };
 
-  const handleVerifyResetCode = async () => {
-    setForgotError('');
-    const code = forgotCode.join('');
-    if (code.length < 6) { setForgotError('Please enter the full 6-digit code.'); return; }
-    try {
-      await verifyCodeMutation.mutateAsync({ data: { email: forgotEmail.trim(), code, token: forgotToken } });
-      setForgotNewPw('');
-      setForgotConfirm('');
-      setMode('forgot-newpw');
-    } catch {
-      setForgotError('Incorrect code. Please check and try again.');
+    const allUsers: Array<{ id: string; password: string }> = JSON.parse(
+      localStorage.getItem('exampilot_all_users') || '[]',
+    );
+    const idx = allUsers.findIndex(u => u.id === user.id && u.password === changePwCurrent);
+    if (idx === -1) {
+      setChangePwError('Current password is incorrect.');
+      return;
     }
-  };
-
-  const handleSetNewPassword = () => {
-    setForgotError('');
-    if (forgotNewPw.length < 6) { setForgotError('Password must be at least 6 characters.'); return; }
-    if (forgotNewPw !== forgotConfirm) { setForgotError('Passwords do not match.'); return; }
-    const allUsers: Array<{ email: string; password: string }> =
-      JSON.parse(window.localStorage.getItem('exampilot_all_users') || '[]');
-    const updated = allUsers.map(u =>
-      u.email.toLowerCase() === forgotEmail.toLowerCase() ? { ...u, password: forgotNewPw } : u,
-    );
-    window.localStorage.setItem('exampilot_all_users', JSON.stringify(updated));
-    toast({ title: 'Password updated', description: 'You can now sign in with your new password.' });
-    setMode('signin');
-    setForgotEmail('');
-    setForgotCode(['', '', '', '', '', '']);
-    setForgotDevCode('');
-  };
-
-  // ── Right panel renderer ─────────────────────────────────────────────
-  const renderRight = () => {
-    if (mode === 'signin') return (
-      <div className="w-full max-w-sm space-y-8">
-        <div>
-          <h2 className="text-2xl font-bold text-[#0f1724]">Welcome back</h2>
-          <p className="text-muted-foreground text-sm mt-1">Sign in to your account to continue</p>
-        </div>
-        <form onSubmit={handleSignIn} className="space-y-4">
-          <div className="space-y-2">
-            <Label htmlFor="email">Email address</Label>
-            <Input id="email" type="email" autoComplete="email" placeholder="you@example.com"
-              value={email} onChange={e => { setEmail(e.target.value); setError(''); }}
-              required className="h-11 bg-white" />
-          </div>
-          <div className="space-y-2">
-            <div className="flex items-center justify-between">
-              <Label htmlFor="password">Password</Label>
-              <button type="button"
-                onClick={() => { setForgotEmail(email); setForgotError(''); setForgotDevCode(''); setMode('forgot-email'); }}
-                className="text-xs text-blue-600 hover:text-blue-700 hover:underline">
-                Forgot password?
-              </button>
-            </div>
-            <div className="relative">
-              <Input id="password" type={showPassword ? 'text' : 'password'} autoComplete="current-password"
-                placeholder="Enter your password" value={password}
-                onChange={e => { setPassword(e.target.value); setError(''); }}
-                required className="h-11 bg-white pr-10" />
-              <button type="button" tabIndex={-1} onClick={() => setShowPassword(v => !v)}
-                className="absolute right-3 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground">
-                {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-              </button>
-            </div>
-          </div>
-          {error && (
-            <div className="flex items-center gap-2 text-sm text-destructive bg-destructive/10 border border-destructive/20 rounded-lg px-3 py-2.5">
-              <AlertCircle className="w-4 h-4 shrink-0" />{error}
-            </div>
-          )}
-          <Button type="submit" className="w-full h-11 bg-[#0f1724] hover:bg-[#1a2740] text-white" disabled={isLoading}>
-            {isLoading ? 'Signing in…' : 'Sign in'}
-          </Button>
-        </form>
-        <p className="text-center text-sm text-muted-foreground">
-          Don't have an account?{' '}
-          <button onClick={() => { setMode('reg-info'); setRegError(''); }}
-            className="text-blue-600 hover:text-blue-700 font-medium hover:underline">
-            Create one free
-          </button>
-        </p>
-      </div>
-    );
-
-    if (mode === 'forgot-email') return (
-      <div className="w-full max-w-sm space-y-6">
-        <button onClick={() => setMode('signin')}
-          className="flex items-center gap-1 text-sm text-muted-foreground hover:text-foreground transition-colors">
-          <ChevronLeft className="w-4 h-4" /> Back to sign in
-        </button>
-        <div>
-          <h2 className="text-2xl font-bold text-[#0f1724]">Reset your password</h2>
-          <p className="text-muted-foreground text-sm mt-1">Enter the email address on your account. We'll send you a code to reset your password.</p>
-        </div>
-        <div className="space-y-4">
-          <div className="space-y-2">
-            <Label>Email address</Label>
-            <Input type="email" placeholder="you@example.com" autoFocus
-              value={forgotEmail} onChange={e => { setForgotEmail(e.target.value); setForgotError(''); }}
-              className="h-11 bg-white"
-              onKeyDown={e => e.key === 'Enter' && handleSendResetCode()} />
-          </div>
-          {forgotError && (
-            <div className="flex items-center gap-2 text-sm text-destructive bg-destructive/10 border border-destructive/20 rounded-lg px-3 py-2.5">
-              <AlertCircle className="w-4 h-4 shrink-0" />{forgotError}
-            </div>
-          )}
-          <Button className="w-full h-11 bg-[#0f1724] hover:bg-[#1a2740] text-white gap-2"
-            onClick={handleSendResetCode} disabled={sendCodeMutation.isPending}>
-            <Mail className="w-4 h-4" />
-            {sendCodeMutation.isPending ? 'Sending…' : 'Send reset code'}
-          </Button>
-        </div>
-      </div>
-    );
-
-    if (mode === 'forgot-otp') return (
-      <div className="w-full max-w-sm space-y-6">
-        <button onClick={() => { setMode('forgot-email'); setForgotError(''); }}
-          className="flex items-center gap-1 text-sm text-muted-foreground hover:text-foreground transition-colors">
-          <ChevronLeft className="w-4 h-4" /> Back
-        </button>
-        <div>
-          <h2 className="text-2xl font-bold text-[#0f1724]">Enter your code</h2>
-          <p className="text-muted-foreground text-sm mt-1">A 6-digit code was sent to <strong>{forgotEmail}</strong>.</p>
-        </div>
-
-        {forgotDevCode && (
-          <div className="flex items-center gap-2 text-sm bg-amber-50 border border-amber-200 text-amber-800 rounded-lg px-3 py-2.5">
-            <CheckCircle2 className="w-4 h-4 shrink-0" />
-            Dev mode — your code is: <strong className="font-mono">{forgotDevCode}</strong>
-          </div>
-        )}
-
-        <div className="space-y-4">
-          <div className="flex gap-2 justify-center">
-            {forgotCode.map((digit, i) => (
-              <input key={i}
-                ref={el => { codeRefs.current[i] = el; }}
-                type="text" inputMode="numeric" maxLength={1} value={digit}
-                onChange={e => handleCodeInput(i, e.target.value)}
-                onKeyDown={e => handleCodeKeyDown(i, e)}
-                onPaste={e => {
-                  const pasted = e.clipboardData.getData('text').replace(/\D/g, '').slice(0, 6);
-                  if (pasted.length === 6) {
-                    setForgotCode(pasted.split(''));
-                    codeRefs.current[5]?.focus();
-                    e.preventDefault();
-                  }
-                }}
-                className="w-11 h-14 text-center text-xl font-mono font-bold border-2 rounded-xl bg-white focus:border-primary focus:outline-none transition-colors"
-              />
-            ))}
-          </div>
-
-          {forgotError && (
-            <div className="flex items-center gap-2 text-sm text-destructive bg-destructive/10 border border-destructive/20 rounded-lg px-3 py-2.5">
-              <AlertCircle className="w-4 h-4 shrink-0" />{forgotError}
-            </div>
-          )}
-
-          <Button className="w-full h-11 bg-[#0f1724] hover:bg-[#1a2740] text-white"
-            onClick={handleVerifyResetCode}
-            disabled={verifyCodeMutation.isPending || forgotCode.join('').length < 6}>
-            {verifyCodeMutation.isPending ? 'Verifying…' : 'Verify code'}
-          </Button>
-
-          <p className="text-center text-sm text-muted-foreground">
-            Didn't get a code?{' '}
-            <button onClick={() => { setForgotCode(['','','','','','']); handleSendResetCode(); }}
-              className="text-blue-600 hover:text-blue-700 hover:underline font-medium"
-              disabled={sendCodeMutation.isPending}>
-              Resend
-            </button>
-          </p>
-        </div>
-      </div>
-    );
-
-    if (mode === 'forgot-newpw') return (
-      <div className="w-full max-w-sm space-y-6">
-        <div className="flex items-center justify-center w-12 h-12 rounded-full bg-green-100 mx-auto">
-          <CheckCircle2 className="w-6 h-6 text-green-600" />
-        </div>
-        <div className="text-center">
-          <h2 className="text-2xl font-bold text-[#0f1724]">Identity verified</h2>
-          <p className="text-muted-foreground text-sm mt-1">Choose a new password for your account.</p>
-        </div>
-        <div className="space-y-4">
-          <div className="space-y-2">
-            <Label>New password</Label>
-            <div className="relative">
-              <Input type={showNewPw ? 'text' : 'password'} placeholder="At least 6 characters"
-                value={forgotNewPw} onChange={e => { setForgotNewPw(e.target.value); setForgotError(''); }}
-                className="h-11 bg-white pr-10" autoFocus />
-              <button type="button" tabIndex={-1} onClick={() => setShowNewPw(v => !v)}
-                className="absolute right-3 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground">
-                {showNewPw ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-              </button>
-            </div>
-          </div>
-          <div className="space-y-2">
-            <Label>Confirm new password</Label>
-            <Input type="password" placeholder="Re-enter your new password"
-              value={forgotConfirm} onChange={e => { setForgotConfirm(e.target.value); setForgotError(''); }}
-              className="h-11 bg-white"
-              onKeyDown={e => e.key === 'Enter' && handleSetNewPassword()} />
-          </div>
-          {forgotError && (
-            <div className="flex items-center gap-2 text-sm text-destructive bg-destructive/10 border border-destructive/20 rounded-lg px-3 py-2.5">
-              <AlertCircle className="w-4 h-4 shrink-0" />{forgotError}
-            </div>
-          )}
-          <Button className="w-full h-11 bg-[#0f1724] hover:bg-[#1a2740] text-white"
-            onClick={handleSetNewPassword} disabled={!forgotNewPw || !forgotConfirm}>
-            Set new password
-          </Button>
-        </div>
-      </div>
-    );
-
-    if (mode === 'reg-info') return (
-      <div className="w-full max-w-sm space-y-6">
-        <button onClick={() => setMode('signin')}
-          className="flex items-center gap-1 text-sm text-muted-foreground hover:text-foreground transition-colors">
-          <ChevronLeft className="w-4 h-4" /> Back to sign in
-        </button>
-        <div>
-          <h2 className="text-2xl font-bold text-[#0f1724]">Create your account</h2>
-          <p className="text-muted-foreground text-sm mt-1">Step 1 of 3 — Your details</p>
-        </div>
-        <div className="space-y-4">
-          <div className="space-y-2">
-            <Label>Your name</Label>
-            <Input placeholder="e.g. Alex" value={regName} maxLength={25}
-              onChange={e => { setRegName(e.target.value); setRegError(''); }} className="h-11 bg-white" autoFocus />
-            <p className="text-xs text-muted-foreground text-right">{regName.length}/25</p>
-          </div>
-          <div className="space-y-2">
-            <Label>Email address</Label>
-            <Input type="email" placeholder="you@example.com" value={regEmail}
-              onChange={e => { setRegEmail(e.target.value); setRegError(''); }} className="h-11 bg-white" />
-          </div>
-          <div className="space-y-2">
-            <Label>Password</Label>
-            <div className="relative">
-              <Input type={showRegPw ? 'text' : 'password'} placeholder="At least 6 characters"
-                value={regPassword} onChange={e => { setRegPassword(e.target.value); setRegError(''); }}
-                className="h-11 bg-white pr-10" />
-              <button type="button" tabIndex={-1} onClick={() => setShowRegPw(v => !v)}
-                className="absolute right-3 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground">
-                {showRegPw ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-              </button>
-            </div>
-          </div>
-          <div className="space-y-2">
-            <Label>Confirm password</Label>
-            <Input type="password" placeholder="Re-enter your password" value={regConfirm}
-              onChange={e => { setRegConfirm(e.target.value); setRegError(''); }} className="h-11 bg-white" />
-          </div>
-          {regError && (
-            <div className="flex items-center gap-2 text-sm text-destructive bg-destructive/10 border border-destructive/20 rounded-lg px-3 py-2.5">
-              <AlertCircle className="w-4 h-4 shrink-0" />{regError}
-            </div>
-          )}
-          <Button className="w-full h-11 bg-[#0f1724] hover:bg-[#1a2740] text-white" onClick={handleContinueInfo}>
-            Continue
-          </Button>
-        </div>
-        <p className="text-center text-sm text-muted-foreground">
-          Already have an account?{' '}
-          <button onClick={() => setMode('signin')} className="text-blue-600 hover:text-blue-700 font-medium hover:underline">
-            Sign in
-          </button>
-        </p>
-      </div>
-    );
-
-    if (mode === 'reg-year') return (
-      <div className="w-full max-w-sm space-y-6">
-        <button onClick={() => { setMode('reg-info'); setRegError(''); }}
-          className="flex items-center gap-1 text-sm text-muted-foreground hover:text-foreground transition-colors">
-          <ChevronLeft className="w-4 h-4" /> Back
-        </button>
-        <div>
-          <h2 className="text-2xl font-bold text-[#0f1724]">Your year group</h2>
-          <p className="text-muted-foreground text-sm mt-1">Step 2 of 3</p>
-        </div>
-        <div className="grid grid-cols-2 gap-3">
-          {YEAR_GROUPS.map(yr => (
-            <button key={yr} onClick={() => setRegYear(yr)}
-              className={`py-4 rounded-xl border-2 font-semibold transition-all text-center ${
-                regYear === yr ? 'border-primary bg-primary/10 text-primary' : 'border-border hover:border-primary/50'
-              }`}>
-              {yr}
-            </button>
-          ))}
-        </div>
-        {regError && <p className="text-sm text-destructive text-center">{regError}</p>}
-        <Button className="w-full h-11 bg-[#0f1724] hover:bg-[#1a2740] text-white" disabled={!regYear}
-          onClick={() => { if (regYear) { setRegError(''); setMode('reg-subjects'); } else setRegError('Please select your year group.'); }}>
-          Next
-        </Button>
-      </div>
-    );
-
-    if (mode === 'reg-subjects') return (
-      <div className="w-full max-w-sm space-y-4">
-        <button onClick={() => { setMode('reg-year'); setRegError(''); }}
-          className="flex items-center gap-1 text-sm text-muted-foreground hover:text-foreground transition-colors">
-          <ChevronLeft className="w-4 h-4" /> Back
-        </button>
-        <div>
-          <h2 className="text-2xl font-bold text-[#0f1724]">Your subjects</h2>
-          <p className="text-muted-foreground text-sm mt-1">Step 3 of 3 — Select all that apply</p>
-        </div>
-        <Input placeholder="Search subjects…" value={subjectSearch}
-          onChange={e => setSubjectSearch(e.target.value)} className="bg-white" />
-        <div className="h-64 overflow-y-auto border rounded-lg p-3 space-y-1 bg-white">
-          {filteredSubjects.map(s => (
-            <button key={s} onClick={() => toggleSubject(s)}
-              className={`w-full text-left px-3 py-2 rounded-md text-sm transition-colors flex items-center gap-2 ${
-                regSubjects.includes(s) ? 'bg-primary/10 text-primary font-medium' : 'hover:bg-muted'
-              }`}>
-              <div className={`w-4 h-4 rounded border-2 shrink-0 flex items-center justify-center transition-colors ${
-                regSubjects.includes(s) ? 'border-primary bg-primary' : 'border-border'
-              }`}>
-                {regSubjects.includes(s) && <CheckCircle2 className="w-3 h-3 text-white" />}
-              </div>
-              {s}
-            </button>
-          ))}
-        </div>
-        {regSubjects.length > 0 && (
-          <p className="text-xs text-muted-foreground">{regSubjects.length} subject{regSubjects.length !== 1 ? 's' : ''} selected</p>
-        )}
-        {regError && (
-          <div className="flex items-center gap-2 text-sm text-destructive bg-destructive/10 border border-destructive/20 rounded-lg px-3 py-2.5">
-            <AlertCircle className="w-4 h-4 shrink-0" />{regError}
-          </div>
-        )}
-        <Button className="w-full h-11 bg-[#0f1724] hover:bg-[#1a2740] text-white"
-          onClick={handleFinish} disabled={regSubjects.length === 0}>
-          Create Account
-        </Button>
-      </div>
-    );
-
-    return null;
+    allUsers[idx].password = changePwNew;
+    localStorage.setItem('exampilot_all_users', JSON.stringify(allUsers));
+    setChangePwOk(true);
+    setChangePwCurrent('');
+    setChangePwNew('');
+    setChangePwConfirm('');
+    setTimeout(() => {
+      setShowChangePw(false);
+      setChangePwOk(false);
+    }, 1500);
   };
 
   return (
-    <div className="min-h-screen flex">
-      {/* Left panel */}
-      <div className="hidden lg:flex lg:w-[45%] bg-[#0f1724] flex-col justify-between p-12 text-white">
-        <div className="flex items-center gap-3">
-          <img src={logoPath} alt="ExamPilot" className="w-10 h-10 rounded-xl object-cover" />
-          <span className="text-xl font-semibold tracking-tight">ExamPilot</span>
-        </div>
-        <div className="space-y-8">
-          <div className="space-y-4">
-            <h1 className="text-4xl font-bold leading-tight">Smarter revision,<br />better results.</h1>
-            <p className="text-white/60 text-lg leading-relaxed">
-              Plan your revision, track your progress, and walk into every exam with confidence.
-            </p>
-          </div>
-          <div className="space-y-5">
-            <p className="text-white/50 text-sm">Students using ExamPilot see real results</p>
-            <svg viewBox="0 0 260 115" className="w-full max-w-xs" fill="none" aria-hidden="true">
-              <line x1="28" y1="96" x2="28" y2="6" stroke="#6b7280" strokeWidth="1.2" />
-              <path d="M24,11 L28,4 L32,11" stroke="#6b7280" strokeWidth="1.2" strokeLinejoin="round" />
-              <line x1="28" y1="96" x2="252" y2="96" stroke="#6b7280" strokeWidth="1.2" />
-              <path d="M247,91 L254,96 L247,101" stroke="#6b7280" strokeWidth="1.2" strokeLinejoin="round" />
-              <line x1="24" y1="72" x2="32" y2="72" stroke="#6b7280" strokeWidth="0.8" />
-              <line x1="24" y1="48" x2="32" y2="48" stroke="#6b7280" strokeWidth="0.8" />
-              <line x1="24" y1="24" x2="32" y2="24" stroke="#6b7280" strokeWidth="0.8" />
-              <line x1="95"  y1="92" x2="95"  y2="100" stroke="#6b7280" strokeWidth="0.8" />
-              <line x1="163" y1="92" x2="163" y2="100" stroke="#6b7280" strokeWidth="0.8" />
-              <line x1="231" y1="92" x2="231" y2="100" stroke="#6b7280" strokeWidth="0.8" />
-              <text x="248" y="111" fontSize="7.5" fill="#9ca3af" textAnchor="end">Time</text>
-              <text x="12" y="8" fontSize="7.5" fill="#9ca3af" textAnchor="middle" dominantBaseline="middle" transform="rotate(-90,12,50)">Results</text>
-              <path d="M28,93 C90,88 155,80 250,68" stroke="#6b7280" strokeWidth="1.8" strokeLinecap="round" />
-              <path d="M28,93 C90,68 155,30 250,10" stroke="#3b82f6" strokeWidth="2.8" strokeLinecap="round" />
-            </svg>
-            <div className="flex gap-6">
-              <div className="flex items-center gap-2">
-                <div className="w-5 h-0.5 bg-blue-400 rounded-full" />
-                <span className="text-xs text-white/60">With ExamPilot</span>
+    <div className="p-8 max-w-4xl mx-auto space-y-8 animate-in fade-in">
+      <h1 className="text-3xl font-bold">Settings</h1>
+
+      <div className="grid gap-8">
+        <Card>
+          <CardHeader><CardTitle>Profile</CardTitle></CardHeader>
+          <CardContent className="space-y-6">
+            <div className="flex items-center gap-6">
+              <div className="relative shrink-0">
+                <div className="w-20 h-20 rounded-full bg-primary/10 border-2 border-muted overflow-hidden flex items-center justify-center">
+                  {user.avatar ? (
+                    <img src={user.avatar} alt="" className="w-full h-full object-cover" />
+                  ) : (
+                    <span className="text-2xl font-bold text-primary">
+                      {user.displayName.charAt(0).toUpperCase()}
+                    </span>
+                  )}
+                </div>
+                <button
+                  onClick={() => avatarInputRef.current?.click()}
+                  className="absolute -bottom-1 -right-1 w-7 h-7 rounded-full bg-primary text-primary-foreground flex items-center justify-center shadow-md hover:bg-primary/90 transition-colors"
+                  title="Upload photo"
+                >
+                  <Camera className="w-3.5 h-3.5" />
+                </button>
               </div>
-              <div className="flex items-center gap-2">
-                <div className="w-5 h-0.5 bg-gray-500 rounded-full" />
-                <span className="text-xs text-white/40">Without</span>
+              <div>
+                <p className="font-medium text-sm">Profile photo</p>
+                <p className="text-xs text-muted-foreground mt-0.5">JPG, PNG or WebP</p>
+                <input ref={avatarInputRef} type="file" accept="image/*" className="hidden" onChange={handleAvatarFile} />
+                <div className="flex gap-2 mt-2">
+                  <Button variant="outline" size="sm" onClick={() => avatarInputRef.current?.click()}>Upload Photo</Button>
+                  {user.avatar && (
+                    <Button variant="ghost" size="sm" className="text-muted-foreground"
+                      onClick={() => updateUser({ avatar: undefined })}>Remove</Button>
+                  )}
+                </div>
+              </div>
+            </div>
+
+            <div className="space-y-2">
+              <Label>Display Name</Label>
+              <Input value={user.displayName} maxLength={25}
+                onChange={e => updateUser({ displayName: e.target.value })} />
+              <p className="text-xs text-muted-foreground text-right">{user.displayName.length}/25</p>
+            </div>
+
+            <div className="space-y-2">
+              <Label>Year Group</Label>
+              <Input value={user.yearGroup}
+                onChange={e => updateUser({ yearGroup: e.target.value, yearGroupSetAt: new Date().toISOString() })} />
+            </div>
+          </CardContent>
+        </Card>
+
+        <Card>
+          <CardHeader><CardTitle>Account</CardTitle></CardHeader>
+          <CardContent className="space-y-4">
+            <Button variant="outline" className="w-full sm:w-auto"
+              onClick={() => { setShowChangePw(true); setChangePwError(''); setChangePwOk(false); setChangePwCurrent(''); setChangePwNew(''); setChangePwConfirm(''); }}>
+              Change Password
+            </Button>
+            <div className="pt-4 border-t flex flex-col sm:flex-row gap-4">
+              <Button variant="secondary" onClick={async () => { await logout(); setLocation('/auth'); }}>Sign Out</Button>
+              <Button variant="destructive"
+                onClick={() => {
+                  if (confirm('Are you sure? This permanently deletes all your data and cannot be undone.')) {
+                    window.localStorage.clear();
+                    window.location.href = '/';
+                  }
+                }}>
+                Clear All Data
+              </Button>
+            </div>
+          </CardContent>
+        </Card>
+      </div>
+
+      <Dialog open={!!cropSrc} onOpenChange={open => { if (!open) setCropSrc(null); }}>
+        <DialogContent className="max-w-sm">
+          <DialogHeader><DialogTitle>Crop Photo</DialogTitle></DialogHeader>
+          <div className="space-y-6 py-2">
+            <div className="flex justify-center">
+              <canvas ref={cropCanvasRef} className="rounded-full border-2 border-muted" style={{ width: 280, height: 280 }} />
+            </div>
+            <div className="space-y-4">
+              <div className="space-y-2">
+                <div className="flex items-center justify-between">
+                  <Label className="text-xs text-muted-foreground">Zoom</Label>
+                  <span className="text-xs text-muted-foreground">{cropZoom.toFixed(1)}×</span>
+                </div>
+                <input type="range" min="0.5" max="3" step="0.05" value={cropZoom}
+                  onChange={e => setCropZoom(parseFloat(e.target.value))} className="w-full accent-primary" />
+              </div>
+              <div className="space-y-2">
+                <div className="flex items-center justify-between">
+                  <Label className="text-xs text-muted-foreground">Rotate</Label>
+                  <span className="text-xs text-muted-foreground">{cropRotate}°</span>
+                </div>
+                <input type="range" min="0" max="360" step="1" value={cropRotate}
+                  onChange={e => setCropRotate(parseInt(e.target.value))} className="w-full accent-primary" />
               </div>
             </div>
           </div>
-        </div>
-        <p className="text-white/30 text-sm">"Recommended by Teachers, Trusted by Parents, Loved by Students"</p>
-      </div>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setCropSrc(null)}>Cancel</Button>
+            <Button onClick={handleSaveCrop}>Save Photo</Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
 
-      {/* Right panel */}
-      <div className="flex-1 flex items-center justify-center p-8 bg-[#f5f6fa]">
-        {renderRight()}
-      </div>
+      <Dialog open={showChangePw} onOpenChange={setShowChangePw}>
+        <DialogContent className="max-w-md">
+          <DialogHeader><DialogTitle>Change Password</DialogTitle></DialogHeader>
+          <div className="space-y-4 py-2">
+            {!isSupabaseConfigured && (
+              <div className="space-y-2">
+                <Label>Current password</Label>
+                <div className="relative">
+                  <Input type={showCurPw ? 'text' : 'password'} value={changePwCurrent}
+                    onChange={e => setChangePwCurrent(e.target.value)} placeholder="Enter current password" className="pr-10" />
+                  <button type="button" onClick={() => setShowCurPw(v => !v)}
+                    className="absolute right-3 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground">
+                    {showCurPw ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                  </button>
+                </div>
+              </div>
+            )}
+            <div className="space-y-2">
+              <Label>New password</Label>
+              <div className="relative">
+                <Input type={showNewPw ? 'text' : 'password'} value={changePwNew}
+                  onChange={e => setChangePwNew(e.target.value)} placeholder="At least 6 characters" className="pr-10" />
+                <button type="button" onClick={() => setShowNewPw(v => !v)}
+                  className="absolute right-3 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground">
+                  {showNewPw ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                </button>
+              </div>
+            </div>
+            <div className="space-y-2">
+              <Label>Confirm new password</Label>
+              <Input type="password" value={changePwConfirm}
+                onChange={e => setChangePwConfirm(e.target.value)} placeholder="Re-enter new password" />
+            </div>
+            {changePwError && <p className="text-sm text-destructive">{changePwError}</p>}
+            {changePwOk && (
+              <div className="flex items-center gap-2 text-sm text-green-600">
+                <CheckCircle2 className="w-4 h-4" /> Password changed successfully!
+              </div>
+            )}
+          </div>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setShowChangePw(false)}>Cancel</Button>
+            <Button onClick={handleChangePassword} disabled={changePwOk}>Change Password</Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

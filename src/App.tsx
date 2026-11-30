@@ -1,9 +1,10 @@
-import { Switch, Route, Router as WouterRouter } from 'wouter';
+import { useEffect } from 'react';
+import { Switch, Route, Router as WouterRouter, useLocation } from 'wouter';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { Toaster } from '@/components/ui/toaster';
 import { TooltipProvider } from '@/components/ui/tooltip';
 import NotFound from '@/pages/not-found';
-import { AuthProvider } from '@/hooks/use-auth';
+import { AuthProvider, useAuth } from '@/hooks/use-auth';
 import { TimerProvider } from '@/context/timer-context';
 import { SidebarLayout } from '@/components/layout/sidebar-layout';
 
@@ -21,6 +22,22 @@ import Achievements from '@/pages/achievements';
 
 const queryClient = new QueryClient();
 
+function ProtectedRoute({ children }: { children: React.ReactNode }) {
+  const { user, isLoading } = useAuth();
+  const [, setLocation] = useLocation();
+
+  useEffect(() => {
+    if (!isLoading && !user) setLocation('/auth');
+  }, [isLoading, user, setLocation]);
+
+  if (isLoading) {
+    return <div className="min-h-screen flex items-center justify-center">Loading...</div>;
+  }
+
+  if (!user) return null;
+  return <>{children}</>;
+}
+
 function Router() {
   return (
     <Switch>
@@ -29,28 +46,28 @@ function Router() {
       <Route path="/onboarding" component={Onboarding} />
       <Route path="/reset-password" component={ResetPasswordPage} />
       <Route path="/dashboard">
-        <SidebarLayout><Dashboard /></SidebarLayout>
+        <ProtectedRoute><SidebarLayout><Dashboard /></SidebarLayout></ProtectedRoute>
       </Route>
       <Route path="/calendar">
-        <SidebarLayout><Calendar /></SidebarLayout>
+        <ProtectedRoute><SidebarLayout><Calendar /></SidebarLayout></ProtectedRoute>
       </Route>
       <Route path="/notes">
-        <SidebarLayout><Notes /></SidebarLayout>
+        <ProtectedRoute><SidebarLayout><Notes /></SidebarLayout></ProtectedRoute>
       </Route>
       <Route path="/past-papers">
-        <SidebarLayout><PastPapers /></SidebarLayout>
+        <ProtectedRoute><SidebarLayout><PastPapers /></SidebarLayout></ProtectedRoute>
       </Route>
       <Route path="/timers">
-        <SidebarLayout><Timers /></SidebarLayout>
+        <ProtectedRoute><SidebarLayout><Timers /></SidebarLayout></ProtectedRoute>
       </Route>
       <Route path="/settings">
-        <SidebarLayout><Settings /></SidebarLayout>
+        <ProtectedRoute><SidebarLayout><Settings /></SidebarLayout></ProtectedRoute>
       </Route>
       <Route path="/export">
-        <SidebarLayout><Export /></SidebarLayout>
+        <ProtectedRoute><SidebarLayout><Export /></SidebarLayout></ProtectedRoute>
       </Route>
       <Route path="/achievements">
-        <SidebarLayout><Achievements /></SidebarLayout>
+        <ProtectedRoute><SidebarLayout><Achievements /></SidebarLayout></ProtectedRoute>
       </Route>
       <Route component={NotFound} />
     </Switch>
